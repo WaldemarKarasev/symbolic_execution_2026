@@ -24,14 +24,15 @@ func testFunction(shift int64) int {
 `
 	results := internal.Analyse(source, "testFunction")
 
-	if len(results) > 0 {
-		fmt.Println("=== SSA ===")
-		results[0].CallStack[0].Function.WriteTo(os.Stdout)
-	}
+	fmt.Println("=== SSA ===")
+	results[0].CallStack[0].Function.WriteTo(os.Stdout)
 
 	fmt.Printf("Total states: %d\n", len(results))
 
+	counts := make(map[internal.ExecutionStatus]int)
 	for i, state := range results {
+		counts[state.Status]++
+
 		fmt.Printf("\n=== State %d ===\n", i+1)
 
 		fmt.Printf("Status: %s\n", state.Status)
@@ -51,4 +52,22 @@ func testFunction(shift int64) int {
 			fmt.Printf("Reason: %s\n", state.Reason)
 		}
 	}
+
+	if len(results) > 0 {
+		stats := results[0].Analyser.Stats
+
+		fmt.Println("\n=== Analysis statistics ===")
+
+		fmt.Printf("Total steps:   %d\n", stats.TotalSteps)
+		fmt.Printf("Solver checks: %d\n", stats.SolverChecks)
+		fmt.Printf("Elapsed:       %s\n", stats.Elapsed)
+
+		fmt.Println("\n=== States statistics ===")
+		fmt.Printf("Returned:    %d\n", counts[internal.StatusReturned])
+		fmt.Printf("Error:       %d\n", counts[internal.StatusError])
+		fmt.Printf("Cutoff:      %d\n", counts[internal.StatusCutoff])
+		fmt.Printf("Unknown:     %d\n", counts[internal.StatusUnknown])
+		fmt.Printf("Unsupported: %d\n", counts[internal.StatusUnsupported])
+	}
+
 }

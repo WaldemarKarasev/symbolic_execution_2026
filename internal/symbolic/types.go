@@ -23,9 +23,11 @@ const (
 	Uint64Type
 	UintptrType
 
+	Float32Type
+	Float64Type
+	StringType
+
 	// TODO
-	// FloatType
-	// StringType
 	// RefType
 )
 
@@ -60,6 +62,12 @@ func (et ExpressionType) String() string {
 		return "uint64"
 	case UintptrType:
 		return "uintptr"
+	case Float32Type:
+		return "float32"
+	case Float64Type:
+		return "float64"
+	case StringType:
+		return "string"
 	default:
 		return "unknown"
 	}
@@ -110,4 +118,30 @@ func (et ExpressionType) IsInteger() bool {
 	_, _, ok := et.IntegerInfo()
 
 	return ok
+}
+
+func (et ExpressionType) FloatInfo() (
+	ebits int,
+	sbits int,
+	ok bool,
+) {
+	switch et {
+	case Float32Type:
+		return 8, 24, true
+
+	case Float64Type:
+		return 11, 53, true
+
+	default:
+		return 0, 0, false
+	}
+}
+
+func (et ExpressionType) IsFloat() bool {
+	_, _, ok := et.FloatInfo()
+	return ok
+}
+
+func (et ExpressionType) IsNumeric() bool {
+	return et.IsInteger() || et.IsFloat()
 }

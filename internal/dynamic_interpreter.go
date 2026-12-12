@@ -83,7 +83,7 @@ func newInterpreter(
 	for i, param := range function.Params {
 		exprType, ok := resolveType(param.Type())
 
-		if !ok {
+		if !ok || exprType == symbolic.StringType {
 			state.Status = StatusUnsupported
 			state.Reason = fmt.Sprintf("unsupported parameter type: %s", param.Type())
 
@@ -166,8 +166,11 @@ func (interpreter *Interpreter) interpretDynamically(element ssa.Instruction) []
 	case *ssa.Return:
 		return interpreter.interpretReturn(instr)
 
-	case *ssa.MakeInterface:
-		return interpreter.interpretMakeInterfaceForPanic(instr)
+	case *ssa.Convert:
+		return interpreter.interpretConvert(instr)
+
+	case *ssa.ChangeType:
+		return interpreter.interpretChangeType(instr)
 
 	case *ssa.Panic:
 		return interpreter.stop(StatusError, "explicit panic")
@@ -197,6 +200,33 @@ func (interpreter *Interpreter) resolveExpression(
 
 		if !ok {
 			return nil
+		}
+
+		// converting numeric constants to float if they are float
+		if exprType.IsFloat() {
+
+			switch v.Value.Kind() {
+			case constant.Int, constant.Float:
+			default:
+				return nil
+			}
+
+			if exprType == symbolic.Float32Type {
+
+				n, _ := constant.Float32Val(v.Value)
+
+				return symbolic.NewFloatConstant(
+					float64(n),
+					exprType,
+				)
+			}
+
+			n, _ := constant.Float64Val(v.Value)
+
+			return symbolic.NewFloatConstant(
+				n,
+				exprType,
+			)
 		}
 
 		switch v.Value.Kind() {
@@ -237,6 +267,11 @@ func (interpreter *Interpreter) resolveExpression(
 		case constant.Bool:
 			return symbolic.NewBoolConstant(
 				constant.BoolVal(v.Value),
+			)
+
+		case constant.String:
+			return symbolic.NewStringConstant(
+				constant.StringVal(v.Value),
 			)
 
 		default:
@@ -282,8 +317,18 @@ func (interpreter *Interpreter) interpretBinaryOperation(instr *ssa.BinOp) []Int
 		)
 	}
 
-	if !left.Type().IsInteger() ||
-		!right.Type().IsInteger() {
+	if left.Type() == symbolic.StringType &&
+		right.Type() == symbolic.StringType {
+
+		return interpreter.interpretStringBinaryOperation(
+			instr,
+			left,
+			right,
+		)
+	}
+
+	if !left.Type().IsNumeric() ||
+		!right.Type().IsNumeric() {
 
 		return interpreter.stop(
 			StatusUnsupported,
@@ -303,7 +348,17 @@ func (interpreter *Interpreter) interpretBinaryOperation(instr *ssa.BinOp) []Int
 		)
 	}
 
+	// integer shifts
 	if op == symbolic.SHL || op == symbolic.SHR {
+
+		if !left.Type().IsInteger() ||
+			!right.Type().IsInteger() {
+
+			return interpreter.stop(
+				StatusUnsupported,
+				"shift requires integer operands",
+			)
+		}
 
 		return interpreter.interpretShift(
 			instr,
@@ -316,11 +371,29 @@ func (interpreter *Interpreter) interpretBinaryOperation(instr *ssa.BinOp) []Int
 	if left.Type() != right.Type() {
 		return interpreter.stop(
 			StatusUnsupported,
-			"incompatible integer operand types",
+			"incompatible numeric operand types",
 		)
 	}
 
-	if op == symbolic.DIV || op == symbolic.MOD {
+	// float arithmetic
+	if left.Type().IsFloat() {
+
+		switch op {
+		case symbolic.ADD, symbolic.SUB,
+			symbolic.MUL, symbolic.DIV,
+			symbolic.EQ, symbolic.NE,
+			symbolic.LT, symbolic.LE,
+			symbolic.GT, symbolic.GE:
+
+		default:
+			return interpreter.stop(
+				StatusUnsupported,
+				"unsupported float operator",
+			)
+		}
+
+	} else if op == symbolic.DIV || op == symbolic.MOD {
+
 		return interpreter.interpretDivision(
 			instr,
 			left,
@@ -477,24 +550,28 @@ func (interpreter *Interpreter) interpretUnaryOperation(
 
 	// -x
 	case token.SUB:
+		if operand.Type().IsFloat() {
 
-		if !operand.Type().IsInteger() {
+			result = symbolic.NewFloatNegation(operand)
+
+		} else if operand.Type().IsInteger() {
+
+			zero := symbolic.NewMachineIntConstant(
+				0,
+				operand.Type(),
+			)
+
+			result = symbolic.NewBinaryOperation(
+				zero,
+				operand,
+				symbolic.SUB,
+			)
+		} else {
 			return interpreter.stop(
 				StatusUnsupported,
-				"arithmetic negation requires integer operand",
+				"arithmetic negation requires numeric operand",
 			)
 		}
-
-		zero := symbolic.NewMachineIntConstant(
-			0,
-			operand.Type(),
-		)
-
-		result = symbolic.NewBinaryOperation(
-			zero,
-			operand,
-			symbolic.SUB,
-		)
 
 	// !x
 	case token.NOT:
@@ -668,6 +745,15 @@ func resolveType(t types.Type) (
 	case types.Bool, types.UntypedBool:
 		return symbolic.BoolType, true
 
+	case types.Float32:
+		return symbolic.Float32Type, true
+
+	case types.Float64, types.UntypedFloat:
+		return symbolic.Float64Type, true
+
+	case types.String, types.UntypedString:
+		return symbolic.StringType, true
+
 	default:
 		return 0, false
 	}
@@ -687,6 +773,7 @@ func (interpreter *Interpreter) fork() Interpreter {
 }
 
 func (interpreter *Interpreter) forkWithCondition(condition symbolic.SymbolicExpression) (Interpreter, bool) {
+
 	state := interpreter.fork()
 
 	state.PathCondition = symbolic.NewLogicalOperation([]symbolic.SymbolicExpression{
@@ -864,27 +951,6 @@ func (interpreter *Interpreter) interpretDivision(
 	return states
 }
 
-func (interpreter *Interpreter) interpretMakeInterfaceForPanic(instr *ssa.MakeInterface) []Interpreter {
-	referrers := instr.Referrers()
-
-	if referrers == nil || len(*referrers) == 0 {
-		return interpreter.stop(StatusUnsupported, "unsupported interface conversion")
-	}
-
-	for _, referrer := range *referrers {
-		if _, ok := referrer.(*ssa.Panic); !ok {
-			return interpreter.stop(
-				StatusUnsupported,
-				"unsupported interface conversoin",
-			)
-		}
-	}
-
-	interpreter.advance()
-
-	return []Interpreter{*interpreter}
-}
-
 // shift handling
 func (interpreter *Interpreter) interpretShift(
 	instr *ssa.BinOp,
@@ -956,6 +1022,193 @@ func (interpreter *Interpreter) interpretShift(
 	}
 
 	return states
+}
+
+func (interpreter *Interpreter) interpretStringBinaryOperation(
+	instr *ssa.BinOp,
+	left, right symbolic.SymbolicExpression,
+) []Interpreter {
+
+	l, leftOK := left.(*symbolic.StringConstant)
+	r, rightOK := right.(*symbolic.StringConstant)
+
+	if !leftOK || !rightOK {
+		return interpreter.stop(
+			StatusUnsupported,
+			"symbolic strings are not supported",
+		)
+	}
+
+	var result symbolic.SymbolicExpression
+
+	switch instr.Op {
+
+	case token.ADD:
+		result = symbolic.NewStringConstant(l.Value + r.Value)
+
+	case token.EQL:
+		result = symbolic.NewBoolConstant(l.Value == r.Value)
+
+	case token.NEQ:
+		result = symbolic.NewBoolConstant(l.Value != r.Value)
+
+	case token.LSS:
+		result = symbolic.NewBoolConstant(l.Value < r.Value)
+
+	case token.LEQ:
+		result = symbolic.NewBoolConstant(l.Value <= r.Value)
+
+	case token.GTR:
+		result = symbolic.NewBoolConstant(l.Value > r.Value)
+
+	case token.GEQ:
+		result = symbolic.NewBoolConstant(l.Value >= r.Value)
+
+	default:
+		return interpreter.stop(
+			StatusUnsupported,
+			"unsupported string operator",
+		)
+	}
+
+	frame := interpreter.currentFrame()
+	frame.LocalMemory[instr.Name()] = result
+
+	interpreter.advance()
+
+	return []Interpreter{*interpreter}
+}
+
+func (interpreter *Interpreter) interpretConvert(instr *ssa.Convert) []Interpreter {
+
+	operand := interpreter.resolveExpression(instr.X)
+
+	if operand == nil {
+		return interpreter.stop(
+			StatusUnsupported,
+			"cannot resolve conversion operand",
+		)
+	}
+
+	targetType, ok := resolveType(instr.Type())
+
+	if !ok ||
+		!operand.Type().IsNumeric() ||
+		!targetType.IsNumeric() {
+
+		return interpreter.stop(
+			StatusUnsupported,
+			"unsupported type conversion",
+		)
+	}
+
+	if operand.Type().IsFloat() &&
+		targetType.IsInteger() {
+
+		return interpreter.interpretFloatToIntConversion(
+			instr,
+			operand,
+			targetType,
+		)
+	}
+
+	result := symbolic.NewConversion(
+		operand,
+		targetType,
+	)
+
+	frame := interpreter.currentFrame()
+	frame.LocalMemory[instr.Name()] = result
+
+	interpreter.advance()
+
+	return []Interpreter{*interpreter}
+}
+
+func (interpreter *Interpreter) interpretFloatToIntConversion(
+	instr *ssa.Convert,
+	operand symbolic.SymbolicExpression,
+	targetType symbolic.ExpressionType,
+) []Interpreter {
+
+	validCondition := symbolic.NewFloatToIntCheck(
+		operand,
+		targetType,
+	)
+
+	invalidCondition := symbolic.NewLogicalOperation(
+		[]symbolic.SymbolicExpression{
+			validCondition,
+		},
+		symbolic.NOT,
+	)
+
+	states := make([]Interpreter, 0, 2)
+
+	normalState, keepNormal := interpreter.forkWithCondition(validCondition)
+
+	if keepNormal {
+
+		if normalState.Status == StatusActive {
+
+			result := symbolic.NewConversion(
+				operand,
+				targetType,
+			)
+
+			frame := normalState.currentFrame()
+			frame.LocalMemory[instr.Name()] = result
+
+			normalState.advance()
+		}
+
+		states = append(states, normalState)
+	}
+
+	unsupportedState, keepUnsupported := interpreter.forkWithCondition(invalidCondition)
+
+	if keepUnsupported {
+
+		if unsupportedState.Status == StatusActive {
+
+			unsupportedState.Status = StatusUnsupported
+			unsupportedState.Reason =
+				"implementation-dependent float-to-integer conversion"
+		}
+
+		states = append(states, unsupportedState)
+	}
+
+	return states
+}
+
+func (interpreter *Interpreter) interpretChangeType(instr *ssa.ChangeType) []Interpreter {
+
+	operand := interpreter.resolveExpression(instr.X)
+
+	if operand == nil {
+		return interpreter.stop(
+			StatusUnsupported,
+			"cannot resolve change-type operand",
+		)
+	}
+
+	targetType, ok := resolveType(instr.Type())
+
+	if !ok || targetType != operand.Type() {
+
+		return interpreter.stop(
+			StatusUnsupported,
+			"unsupported change-type operation",
+		)
+	}
+
+	frame := interpreter.currentFrame()
+	frame.LocalMemory[instr.Name()] = operand
+
+	interpreter.advance()
+
+	return []Interpreter{*interpreter}
 }
 
 // utils functions

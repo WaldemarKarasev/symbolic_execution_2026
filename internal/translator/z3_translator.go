@@ -45,7 +45,18 @@ func (zt *Z3Translator) Close() {
 
 // TranslateExpression транслирует символьное выражение в Z3
 func (zt *Z3Translator) TranslateExpression(expr symbolic.SymbolicExpression) (interface{}, error) {
-	return expr.Accept(zt), nil
+
+	if expr == nil {
+		return nil, fmt.Errorf("nil symbolic expression")
+	}
+
+	result := expr.Accept(zt)
+
+	if err, ok := result.(error); ok {
+		return nil, err
+	}
+
+	return result, nil
 }
 
 // TODO: Реализуйте следующие методы в рамках домашнего задания
@@ -94,6 +105,17 @@ func (zt *Z3Translator) VisitBoolConstant(expr *symbolic.BoolConstant) interface
 func (zt *Z3Translator) VisitBinaryOperation(
 	expr *symbolic.BinaryOperation,
 ) interface{} {
+
+	leftValue := expr.Left.Accept(zt)
+	rightValue := expr.Right.Accept(zt)
+
+	if expr.Left.Type().IsFloat() {
+		return zt.translateFloatBinaryOperation(
+			expr,
+			leftValue.(z3.Float),
+			rightValue.(z3.Float),
+		)
+	}
 
 	left := expr.Left.Accept(zt).(z3.BV)
 	right := expr.Right.Accept(zt).(z3.BV)
@@ -265,6 +287,13 @@ func (zt *Z3Translator) createZ3Variable(name string, exprType symbolic.Expressi
 
 	if bits, _, ok := exprType.IntegerInfo(); ok {
 		return zt.ctx.BVConst(name, bits)
+	}
+
+	if exprType.IsFloat() {
+		return zt.ctx.Const(
+			name,
+			zt.floatSort(exprType),
+		).(z3.Float)
 	}
 
 	switch exprType {

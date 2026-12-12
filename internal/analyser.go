@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"symbolic-execution-course/internal/symbolic"
 	"symbolic-execution-course/internal/translator"
+	"time"
 
 	ssabuilder "symbolic-execution-course/internal/ssa"
 
@@ -12,7 +13,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-const MaxTotalSteps = 1000
+const solverTimeoutMs = 2000
 
 type Analyser struct {
 	Package      *ssa.Package
@@ -20,9 +21,24 @@ type Analyser struct {
 	PathSelector PathSelector
 	Results      []Interpreter
 	Z3Translator *translator.Z3Translator
+	Config       AnalysisConfig
+	Stats        AnalysisStats
 }
 
 func Analyse(source string, functionName string) []Interpreter {
+	return AnalyseWithConfig(
+		source,
+		functionName,
+		DefaultAnalysisConfig(),
+	)
+}
+
+func AnalyseWithConfig(source string, functionName string, config AnalysisConfig) []Interpreter {
+
+	if config.MaxTotalSteps <= 0 {
+		panic("MaxTotalSteps must be positive")
+	}
+
 	builder := ssabuilder.NewBuilder()
 
 	function, err := builder.ParseAndBuildSSA(source, functionName)
@@ -30,28 +46,36 @@ func Analyse(source string, functionName string) []Interpreter {
 		panic(fmt.Errorf("failed to build SSA: %w", err))
 	}
 
+	startedAt := time.Now()
+
 	analyser := &Analyser{
 		Package:      function.Pkg,
 		StatesQueue:  make(PriorityQueue, 0),
 		PathSelector: &BfsPathSelector{},
 		Results:      make([]Interpreter, 0),
 		Z3Translator: translator.NewZ3Translator(),
+		Config:       config,
 	}
+
+	ctx := analyser.Z3Translator.GetContext().(*z3.Context)
+	ctx.Config().SetUint("timeout", solverTimeoutMs)
+
 	heap.Init(&analyser.StatesQueue)
 
 	initialState := newInterpreter(analyser, function)
-	analyser.addState(initialState)
 
-	analyser.run(MaxTotalSteps)
+	analyser.addState(initialState)
+	analyser.run()
+
+	analyser.Stats.Elapsed = time.Since(startedAt)
 
 	return analyser.Results
 }
 
-func (analyser *Analyser) run(maxSteps int) {
-	totalSteps := 0
-
+func (analyser *Analyser) run() {
 	for analyser.StatesQueue.Len() > 0 &&
-		totalSteps < maxSteps {
+		analyser.Stats.TotalSteps < analyser.Config.MaxTotalSteps {
+
 		item := heap.Pop(&analyser.StatesQueue).(*Item)
 		state := item.value
 
@@ -65,11 +89,11 @@ func (analyser *Analyser) run(maxSteps int) {
 			continue
 		}
 
-		printInstruction(totalSteps, instruction)
+		printInstruction(analyser.Stats.TotalSteps, instruction)
 
 		newStates := state.interpretDynamically(instruction)
 
-		totalSteps++
+		analyser.Stats.TotalSteps++
 
 		for _, newState := range newStates {
 			analyser.addState(newState)
@@ -95,10 +119,13 @@ func (analyser *Analyser) addState(state Interpreter) {
 
 	priority := analyser.PathSelector.CalculatePriority(state)
 
-	heap.Push(&analyser.StatesQueue, &Item{
-		value:    state,
-		priority: priority,
-	})
+	heap.Push(
+		&analyser.StatesQueue,
+		&Item{
+			value:    state,
+			priority: priority,
+		},
+	)
 }
 
 func (analyser *Analyser) isSAT(condition symbolic.SymbolicExpression) (bool, error) {
@@ -125,6 +152,8 @@ func (analyser *Analyser) isSAT(condition symbolic.SymbolicExpression) (bool, er
 	solver := z3.NewSolver(ctx)
 
 	solver.Assert(constraint)
+
+	analyser.Stats.SolverChecks++
 
 	return solver.Check()
 }

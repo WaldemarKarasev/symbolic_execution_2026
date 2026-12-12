@@ -157,14 +157,25 @@ func NewBinaryOperation(left, right SymbolicExpression, op BinaryOperator) *Bina
 	rightType := right.Type()
 	switch op {
 
-	// Integer arithmetic, comparison and bitwise operations.
-	case ADD, SUB, MUL, DIV, MOD,
-		EQ, NE, LT, LE, GT, GE,
-		BITAND, BITOR, BITXOR, BITANDNOT:
+	// Integer and floating point operations
+	case ADD, SUB, MUL, DIV,
+		EQ, NE, LT, LE, GT, GE:
 
-		if !leftType.IsInteger() ||
+		if !leftType.IsNumeric() ||
 			leftType != rightType {
 
+			panic(fmt.Sprintf(
+				"operator %s requires matching integer types, got %s and %s",
+				op,
+				leftType,
+				rightType,
+			))
+		}
+
+	// integer operations
+	case MOD, BITAND, BITOR, BITXOR, BITANDNOT:
+		if !leftType.IsInteger() ||
+			leftType != rightType {
 			panic(fmt.Sprintf(
 				"operator %s requires matching integer types, got %s and %s",
 				op,
