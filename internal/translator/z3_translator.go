@@ -15,10 +15,15 @@ type Z3Translator struct {
 	vars   map[string]z3.Value // Кэш переменных
 }
 
+const defaultSolverTimeoutMs = 5000
+
 // NewZ3Translator создаёт новый экземпляр Z3 транслятора
 func NewZ3Translator() *Z3Translator {
-	config := &z3.Config{}
+	config := z3.NewContextConfig()
+	config.SetUint("timeout", defaultSolverTimeoutMs)
+
 	ctx := z3.NewContext(config)
+	ctx.SetRoundingMode(z3.RoundToNearestEven)
 
 	return &Z3Translator{
 		ctx:    ctx,
@@ -37,6 +42,10 @@ func (zt *Z3Translator) Reset() {
 	zt.vars = make(map[string]z3.Value)
 }
 
+func (zt *Z3Translator) SetTimeout(timeoutMs uint) {
+	zt.ctx.Config().SetUint("timeout", timeoutMs)
+}
+
 // Close освобождает ресурсы
 func (zt *Z3Translator) Close() {
 	// Z3 контекст закрывается автоматически
@@ -44,7 +53,18 @@ func (zt *Z3Translator) Close() {
 
 // TranslateExpression транслирует символьное выражение в Z3
 func (zt *Z3Translator) TranslateExpression(expr symbolic.SymbolicExpression) (interface{}, error) {
-	return expr.Accept(zt), nil
+
+	if expr == nil {
+		return nil, fmt.Errorf("nil symbolic expression")
+	}
+
+	result := expr.Accept(zt)
+
+	if err, ok := result.(error); ok {
+		return nil, err
+	}
+
+	return result, nil
 }
 
 // TODO: Реализуйте следующие методы в рамках домашнего задания
@@ -66,108 +86,37 @@ func (zt *Z3Translator) VisitVariable(expr *symbolic.SymbolicVariable) interface
 	// - Храните переменные в zt.vars для повторного использования
 }
 
-// VisitIntConstant транслирует целочисленную константу в Z3
-func (zt *Z3Translator) VisitIntConstant(expr *symbolic.IntConstant) interface{} {
-	value := zt.ctx.FromInt(
-		expr.Value,
-		zt.ctx.IntSort(),
-	)
-
-	return value.(z3.Int)
-}
-
 // VisitBoolConstant транслирует булеву константу в Z3
 func (zt *Z3Translator) VisitBoolConstant(expr *symbolic.BoolConstant) interface{} {
 	return zt.ctx.FromBool(expr.Value)
 }
 
 // VisitBinaryOperation транслирует бинарную операцию в Z3
-func (zt *Z3Translator) VisitBinaryOperation(expr *symbolic.BinaryOperation) interface{} {
-	left := expr.Left.Accept(zt)
-	right := expr.Right.Accept(zt)
+func (zt *Z3Translator) VisitBinaryOperation(
+	expr *symbolic.BinaryOperation,
+) interface{} {
 
-	switch expr.Operator {
-	case symbolic.ADD:
-		return left.(z3.Int).Add(right.(z3.Int))
+	leftValue := expr.Left.Accept(zt)
+	rightValue := expr.Right.Accept(zt)
 
-	case symbolic.SUB:
-		return left.(z3.Int).Sub(right.(z3.Int))
-
-	case symbolic.MUL:
-		return left.(z3.Int).Mul(right.(z3.Int))
-
-	case symbolic.DIV:
-		return left.(z3.Int).Div(right.(z3.Int))
-
-	case symbolic.MOD:
-		return left.(z3.Int).Mod(right.(z3.Int))
-
-	case symbolic.LT:
-		return left.(z3.Int).LT(right.(z3.Int))
-
-	case symbolic.LE:
-		return left.(z3.Int).LE(right.(z3.Int))
-
-	case symbolic.GT:
-		return left.(z3.Int).GT(right.(z3.Int))
-
-	case symbolic.GE:
-		return left.(z3.Int).GE(right.(z3.Int))
-
-	case symbolic.EQ:
-		return translateEquality(
-			left,
-			right,
-			false,
+	if expr.Left.Type().IsFloat() {
+		return zt.translateFloatBinaryOperation(
+			expr,
+			leftValue.(z3.Float),
+			rightValue.(z3.Float),
 		)
-
-	case symbolic.NE:
-		return translateEquality(
-			left,
-			right,
-			true,
-		)
-
-	default:
-		panic(fmt.Sprintf(
-			"unsupported binary operator: %s",
-			expr.Operator,
-		))
 	}
+
+	return zt.translateIntegerBinaryOperation(
+		expr,
+		leftValue.(z3.BV),
+		rightValue.(z3.BV),
+	)
 
 	// Подсказки по операциям в Z3:
 	// - Арифметические: left.Add(right), left.Sub(right), left.Mul(right), left.Div(right)
 	// - Сравнения: left.Eq(right), left.LT(right), left.LE(right), etc.
 	// - Приводите типы: left.(z3.Int), right.(z3.Int) для int операций
-}
-
-func equality[T interface {
-	Eq(T) z3.Bool
-	NE(T) z3.Bool
-}](
-	left, right T,
-	notEqual bool,
-) z3.Bool {
-	if notEqual {
-		return left.NE(right)
-	}
-	return left.Eq(right)
-}
-
-func translateEquality(
-	left, right interface{},
-	notEqual bool,
-) z3.Bool {
-	switch l := left.(type) {
-	case z3.Int:
-		return equality(l, right.(z3.Int), notEqual)
-
-	case z3.Bool:
-		return equality(l, right.(z3.Bool), notEqual)
-
-	default:
-		panic(fmt.Sprintf("unsupported equality type: %T", left))
-	}
 }
 
 // VisitLogicalOperation транслирует логическую операцию в Z3
@@ -219,34 +168,64 @@ func (zt *Z3Translator) VisitLogicalOperation(expr *symbolic.LogicalOperation) i
 
 // createZ3Variable создаёт Z3 переменную соответствующего типа
 func (zt *Z3Translator) createZ3Variable(name string, exprType symbolic.ExpressionType) z3.Value {
+
+	if bits, _, ok := exprType.IntegerInfo(); ok {
+		return zt.ctx.BVConst(name, bits)
+	}
+
+	if exprType.IsFloat() {
+		return zt.ctx.Const(
+			name,
+			zt.floatSort(exprType),
+		).(z3.Float)
+	}
+
 	switch exprType {
-	case symbolic.IntType:
-		return zt.ctx.IntConst(name)
 
 	case symbolic.BoolType:
 		return zt.ctx.BoolConst(name)
 
 	default:
-		panic(fmt.Sprintf("Unsupported symbolic type: %s", exprType))
+		panic(fmt.Sprintf(
+			"unsupported symbolic type: %s",
+			exprType,
+		))
 	}
 }
 
 // castToZ3Type приводит значение к нужному Z3 типу
-func (zt *Z3Translator) castToZ3Type(value interface{}, targetType symbolic.ExpressionType) (z3.Value, error) {
-	switch targetType {
-	case symbolic.IntType:
-		v, ok := value.(z3.Int)
+func (zt *Z3Translator) castToZ3Type(
+	value interface{},
+	targetType symbolic.ExpressionType,
+) (z3.Value, error) {
+
+	if bits, _, ok := targetType.IntegerInfo(); ok {
+
+		v, ok := value.(z3.BV)
+
 		if !ok {
 			return nil, fmt.Errorf(
-				"expected z3.Int, got %T",
+				"expected z3.BV, got %T",
 				value,
 			)
 		}
 
+		if v.Sort().BVSize() != bits {
+			return nil, fmt.Errorf(
+				"expected %d-bit vector",
+				bits,
+			)
+		}
+
 		return v, nil
+	}
+
+	switch targetType {
 
 	case symbolic.BoolType:
+
 		v, ok := value.(z3.Bool)
+
 		if !ok {
 			return nil, fmt.Errorf(
 				"expected z3.Bool, got %T",
