@@ -18,4 +18,14 @@ type Visitor interface {
 
 	// strings
 	VisitStringConstant(expr *StringConstant) interface{}
+
+	// refs
+	VisitRef(expr *Ref) interface{}
+
+	// arrays
+	VisitArrayVariable(expr *ArrayVariable) interface{}
+	VisitConstantArray(expr *ConstantArray) interface{}
+	VisitArraySelect(expr *ArraySelect) interface{}
+	VisitArrayStore(expr *ArrayStore) interface{}
+	VisitRefAddress(expr *RefAddress) interface{}
 }
