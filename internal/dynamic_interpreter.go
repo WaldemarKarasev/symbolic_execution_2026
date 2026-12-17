@@ -56,6 +56,12 @@ func (interpreter *Interpreter) interpretDynamically(element ssa.Instruction) []
 	case *ssa.Store:
 		return interpreter.interpretPointerAccess(instr, instr.Addr)
 
+	case *ssa.Field:
+		return interpreter.interpretField(instr)
+
+	case *ssa.FieldAddr:
+		return interpreter.interpretPointerAccess(instr, instr.X)
+
 	default:
 		return interpreter.stop(
 			StatusUnsupported,

@@ -271,3 +271,34 @@ func TestMemoryClone(t *testing.T) {
 		checkEntailed(t, tr, solver, eq(element, symbolic.NewIntConstant(tc.array)))
 	}
 }
+
+func TestNestedStructAllocation(t *testing.T) {
+	intType := types.Typ[types.Int]
+
+	point := types.NewStruct([]*types.Var{
+		types.NewField(0, nil, "X", intType, false),
+		types.NewField(0, nil, "Y", intType, false),
+	}, nil)
+
+	rectangle := types.NewStruct([]*types.Var{
+		types.NewField(0, nil, "TopLeft", point, false),
+		types.NewField(0, nil, "BottomRight", point, false),
+	}, nil)
+
+	mem := NewSymbolicMemory()
+
+	rect := mem.Allocate(rectangle)
+
+	topLeft := mem.GetFieldValue(rect, rectangle, 0).(*symbolic.Ref)
+	bottomRight := mem.GetFieldValue(rect, rectangle, 1).(*symbolic.Ref)
+
+	mem.AssignField(topLeft, point, 0, symbolic.NewIntConstant(42))
+
+	x1 := mem.GetFieldValue(topLeft, point, 0)
+	x2 := mem.GetFieldValue(bottomRight, point, 0)
+
+	if x1.Type() != symbolic.IntType ||
+		x2.Type() != symbolic.IntType {
+		t.Fatal("unexpected nested field type")
+	}
+}

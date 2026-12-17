@@ -1,6 +1,10 @@
 package internal
 
-import "testing"
+import (
+	"os"
+	"symbolic-execution-course/internal/symbolic"
+	"testing"
+)
 
 func TestInterpretPrimitiveOperations(t *testing.T) {
 
@@ -169,5 +173,170 @@ func TestInterpretPrimitiveOperations(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestPointerOperations(t *testing.T) {
+	source, err := os.ReadFile("../homework6/examples/test_functions.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{
+		"testPointers",
+		"testPointerParameters",
+	} {
+		t.Run(name, func(t *testing.T) {
+			states := Analyse(string(source), name)
+
+			if len(states) != 2 {
+				t.Fatalf("expected 2 states, got %d", len(states))
+			}
+
+			for _, state := range states {
+				if state.Status != StatusReturned {
+					t.Fatalf("%s: %s", state.Status, state.Reason)
+				}
+
+				tc, err := collectTestCase(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				x := tc.args[0].(*symbolic.IntConstant).SignedValue()
+				got := tc.result.(*symbolic.IntConstant).SignedValue()
+
+				var want int64
+
+				switch name {
+				case "testPointers":
+					want = 2 * (x - 1)
+					if x > 0 {
+						want = 4 * x
+					}
+
+				case "testPointerParameters":
+					y := tc.args[1].(*symbolic.IntConstant).SignedValue()
+
+					want = x - 1
+					if y > 0 {
+						want = x + y
+					}
+				}
+
+				if got != want {
+					t.Errorf("got %d, want %d", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestNilPointer(t *testing.T) {
+	source := `
+    package main
+
+    func foo(ptr *int) int {
+        return *ptr
+    }`
+
+	var returned, panics int
+
+	for _, state := range Analyse(source, "foo") {
+		switch state.Status {
+		case StatusReturned:
+			returned++
+		case StatusError:
+			panics++
+		default:
+			t.Fatalf("%s: %s", state.Status, state.Reason)
+		}
+	}
+
+	if returned != 1 || panics != 1 {
+		t.Fatalf("returned = %d, panics = %d", returned, panics)
+	}
+}
+
+func TestStructOperations(t *testing.T) {
+	source, err := os.ReadFile("../homework6/examples/test_functions.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	states := Analyse(string(source), "testStructOperations")
+
+	if len(states) != 3 {
+		t.Fatalf("expected 3 states, got %d", len(states))
+	}
+
+	for _, state := range states {
+		if state.Status != StatusReturned {
+			t.Fatalf("%s: %s", state.Status, state.Reason)
+		}
+
+		tc, err := collectTestCase(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		x1 := tc.args[0].(*symbolic.IntConstant).SignedValue()
+		y1 := tc.args[1].(*symbolic.IntConstant).SignedValue()
+		x2 := tc.args[2].(*symbolic.IntConstant).SignedValue()
+		y2 := tc.args[3].(*symbolic.IntConstant).SignedValue()
+
+		width := x2 - x1
+		height := y1 - y2
+
+		want := width * height
+
+		if width < 0 || height < 0 {
+			want = -1
+		}
+
+		got := tc.result.(*symbolic.IntConstant).SignedValue()
+
+		if got != want {
+			t.Fatalf("got %d, want %d", got, want)
+		}
+	}
+}
+
+func TestStructCopy(t *testing.T) {
+	source := `
+    package main
+
+    type Point struct {
+        X int
+    }
+
+    type Rectangle struct {
+        TopLeft Point
+    }
+
+    func foo() int {
+        a := Rectangle{TopLeft: Point{X: 10}}
+        b := a
+
+        b.TopLeft.X = 20
+
+        return a.TopLeft.X + b.TopLeft.X
+    }`
+
+	states := Analyse(source, "foo")
+
+	if len(states) != 1 || states[0].Status != StatusReturned {
+		t.Fatal("expected one returned state")
+	}
+
+	tc, err := collectTestCase(states[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := tc.result.(*symbolic.IntConstant).SignedValue()
+
+	if got != 30 {
+		t.Fatalf("got %d, want 30", got)
 	}
 }

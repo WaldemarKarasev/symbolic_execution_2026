@@ -74,8 +74,6 @@ func (mem *SymbolicMemory) allocateRef() *symbolic.Ref {
 
 // zero init object
 func (mem *SymbolicMemory) Allocate(tpe types.Type) *symbolic.Ref {
-	fieldCount := 1
-
 	if arr, ok := tpe.Underlying().(*types.Array); ok {
 		return mem.AllocateArray(
 			arr.Elem(),
@@ -83,26 +81,30 @@ func (mem *SymbolicMemory) Allocate(tpe types.Type) *symbolic.Ref {
 		)
 	}
 
-	if st, ok := tpe.Underlying().(*types.Struct); ok {
-		fieldCount = st.NumFields()
+	ref := mem.allocateRef()
+
+	st, ok := tpe.Underlying().(*types.Struct)
+
+	if !ok {
+		mem.AssignField(ref, tpe, 0, zeroValue(scalarType(tpe)))
+		return ref
 	}
 
-	if fieldCount == 0 {
+	if st.NumFields() == 0 {
 		panic("zero size objects are not supported")
 	}
 
-	values := make(
-		[]symbolic.SymbolicExpression,
-		fieldCount,
-	)
+	for i := 0; i < st.NumFields(); i++ {
+		field := st.Field(i).Type()
 
-	for i := 0; i < fieldCount; i++ {
-		values[i] = zeroValue(fieldType(tpe, i))
-	}
+		var value symbolic.SymbolicExpression
 
-	ref := mem.allocateRef()
+		if _, ok := field.Underlying().(*types.Struct); ok {
+			value = mem.Allocate(field)
+		} else {
+			value = zeroValue(scalarType(field))
+		}
 
-	for i, value := range values {
 		mem.AssignField(ref, tpe, i, value)
 	}
 

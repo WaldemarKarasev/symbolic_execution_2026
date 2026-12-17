@@ -44,7 +44,8 @@ func (r *typeRegistry) id(tpe types.Type) int {
 }
 
 func scalarType(tpe types.Type) symbolic.ExpressionType {
-	if _, ok := tpe.Underlying().(*types.Pointer); ok {
+	switch tpe.Underlying().(type) {
+	case *types.Pointer, *types.Struct:
 		return symbolic.RefType
 	}
 

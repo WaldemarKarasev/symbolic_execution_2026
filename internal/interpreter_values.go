@@ -18,6 +18,12 @@ func (interpreter *Interpreter) resolveExpression(
 	switch v := value.(type) {
 
 	case *ssa.Const:
+		if v.Value == nil {
+			if _, ok := v.Type().Underlying().(*types.Struct); ok {
+				return interpreter.Heap.Allocate(v.Type())
+			}
+		}
+
 		return resolveConstant(v)
 
 	case *ssa.Parameter:
