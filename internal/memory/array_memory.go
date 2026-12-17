@@ -71,3 +71,13 @@ func (mem *SymbolicMemory) GetArrayLength(ref *symbolic.Ref) symbolic.SymbolicEx
 
 	return length
 }
+
+func (mem *SymbolicMemory) CopyArray(dst, src *symbolic.Ref, elementType types.Type) {
+	key, r := mem.arrayDataRegion(elementType)
+
+	row := symbolic.NewArraySelect(r.current, src)
+
+	r.current = symbolic.NewArrayStore(r.current, dst, row)
+
+	mem.regions[key] = r
+}

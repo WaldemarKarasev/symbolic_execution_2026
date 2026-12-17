@@ -15,6 +15,10 @@ func (interpreter *Interpreter) interpretAlloc(instr *ssa.Alloc) []Interpreter {
 }
 
 func (interpreter *Interpreter) interpretPointerAccess(instr ssa.Instruction, addr ssa.Value) []Interpreter {
+	if indexAddr, ok := addr.(*ssa.IndexAddr); ok {
+		return interpreter.accessArray(instr, indexAddr)
+	}
+
 	fieldIndex := 0
 	fieldAccess := false
 
@@ -120,6 +124,47 @@ func (interpreter *Interpreter) interpretField(instr *ssa.Field) []Interpreter {
 	return interpreter.complete(instr, value)
 }
 
+func (interpreter *Interpreter) interpretIndexAddr(instr *ssa.IndexAddr) []Interpreter {
+	ref, ok := interpreter.resolveExpression(instr.X).(*symbolic.Ref)
+	index := interpreter.resolveExpression(instr.Index)
+
+	if !ok || index == nil || index.Type() != symbolic.IntType {
+		return interpreter.stop(
+			StatusUnsupported,
+			"cannot resolve array or index",
+		)
+	}
+
+	count := len(interpreter.Heap.Constraints())
+
+	length := interpreter.Heap.GetArrayLength(ref)
+
+	interpreter.addMemoryConstraints(count)
+
+	valid := indexInBounds(index, length)
+
+	if _, ok := instr.X.Type().Underlying().(*types.Pointer); ok {
+		notNil := symbolic.NewBinaryOperation(
+			ref,
+			symbolic.NewNullRef(),
+			symbolic.NE,
+		)
+
+		valid = symbolic.NewLogicalOperation(
+			[]symbolic.SymbolicExpression{notNil, valid},
+			symbolic.AND,
+		)
+	}
+
+	return interpreter.completeChecked(
+		instr,
+		nil,
+		valid,
+		StatusError,
+		"invalid array access",
+	)
+}
+
 func (interpreter *Interpreter) copyStruct(dst, src *symbolic.Ref, tpe types.Type) {
 	st := tpe.Underlying().(*types.Struct)
 
@@ -156,6 +201,9 @@ func (interpreter *Interpreter) accessMemory(
 	_, isStruct := objectType.Underlying().(*types.Struct)
 	wholeStruct := isStruct && !fieldAccess
 
+	arrayType, isArray := objectType.Underlying().(*types.Array)
+	wholeArray := isArray && !fieldAccess
+
 	switch instr := instr.(type) {
 
 	case *ssa.FieldAddr:
@@ -183,7 +231,18 @@ func (interpreter *Interpreter) accessMemory(
 			)
 		}
 
-		if wholeStruct {
+		if wholeArray {
+			src, ok := value.(*symbolic.Ref)
+			if !ok {
+				return interpreter.stop(
+					StatusUnsupported,
+					"cannot resolve stored array",
+				)
+			}
+
+			interpreter.Heap.CopyArray(ref, src, arrayType.Elem())
+
+		} else if wholeStruct {
 			src, ok := value.(*symbolic.Ref)
 			if !ok {
 				return interpreter.stop(
@@ -204,7 +263,14 @@ func (interpreter *Interpreter) accessMemory(
 	case *ssa.UnOp:
 		var value symbolic.SymbolicExpression
 
-		if wholeStruct {
+		if wholeArray {
+			dst := interpreter.Heap.Allocate(objectType)
+
+			interpreter.Heap.CopyArray(dst, ref, arrayType.Elem())
+
+			value = dst
+
+		} else if wholeStruct {
 			dst := interpreter.Heap.Allocate(objectType)
 
 			interpreter.copyStruct(dst, ref, objectType)
@@ -224,4 +290,110 @@ func (interpreter *Interpreter) accessMemory(
 	interpreter.addMemoryConstraints(count)
 
 	return []Interpreter{*interpreter}
+}
+
+func indexInBounds(index, length symbolic.SymbolicExpression) symbolic.SymbolicExpression {
+	return symbolic.NewLogicalOperation(
+		[]symbolic.SymbolicExpression{
+			symbolic.NewBinaryOperation(
+				index,
+				symbolic.NewIntConstant(0),
+				symbolic.GE,
+			),
+			symbolic.NewBinaryOperation(
+				index,
+				length,
+				symbolic.LT,
+			),
+		},
+		symbolic.AND,
+	)
+}
+
+func (interpreter *Interpreter) interpretIndex(instr *ssa.Index) []Interpreter {
+	ref, ok := interpreter.resolveExpression(instr.X).(*symbolic.Ref)
+	index := interpreter.resolveExpression(instr.Index)
+
+	if !ok || index == nil || index.Type() != symbolic.IntType {
+		return interpreter.stop(
+			StatusUnsupported,
+			"cannot resolve array or index",
+		)
+	}
+
+	count := len(interpreter.Heap.Constraints())
+
+	length := interpreter.Heap.GetArrayLength(ref)
+
+	value := interpreter.Heap.GetFromArray(
+		ref,
+		instr.Type(),
+		index,
+	)
+
+	interpreter.addMemoryConstraints(count)
+
+	return interpreter.completeChecked(
+		instr,
+		value,
+		indexInBounds(index, length),
+		StatusError,
+		"index out of range",
+	)
+}
+
+func (interpreter *Interpreter) accessArray(instr ssa.Instruction, addr *ssa.IndexAddr) []Interpreter {
+	ref, ok := interpreter.resolveExpression(addr.X).(*symbolic.Ref)
+	index := interpreter.resolveExpression(addr.Index)
+
+	if !ok || index == nil {
+		return interpreter.stop(
+			StatusUnsupported,
+			"cannot resolve array access",
+		)
+	}
+
+	elementType := addr.Type().Underlying().(*types.Pointer).Elem()
+
+	switch instr := instr.(type) {
+
+	case *ssa.Store:
+		value := interpreter.resolveExpression(instr.Val)
+
+		if value == nil {
+			return interpreter.stop(
+				StatusUnsupported,
+				"cannot resolve array element",
+			)
+		}
+
+		interpreter.Heap.AssignToArray(
+			ref,
+			elementType,
+			index,
+			value,
+		)
+
+		interpreter.advance()
+
+		return []Interpreter{*interpreter}
+
+	case *ssa.UnOp:
+		count := len(interpreter.Heap.Constraints())
+
+		value := interpreter.Heap.GetFromArray(
+			ref,
+			elementType,
+			index,
+		)
+
+		interpreter.addMemoryConstraints(count)
+
+		return interpreter.complete(instr, value)
+	}
+
+	return interpreter.stop(
+		StatusUnsupported,
+		"unsupported array access",
+	)
 }

@@ -41,6 +41,8 @@ type Memory interface {
 
 	// branching
 	Clone() Memory
+
+	CopyArray(dst, src *symbolic.Ref, elementType types.Type)
 }
 
 type SymbolicMemory struct {

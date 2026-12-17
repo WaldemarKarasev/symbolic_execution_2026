@@ -19,7 +19,8 @@ func (interpreter *Interpreter) resolveExpression(
 
 	case *ssa.Const:
 		if v.Value == nil {
-			if _, ok := v.Type().Underlying().(*types.Struct); ok {
+			switch v.Type().Underlying().(type) {
+			case *types.Struct, *types.Array:
 				return interpreter.Heap.Allocate(v.Type())
 			}
 		}

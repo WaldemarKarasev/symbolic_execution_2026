@@ -340,3 +340,78 @@ func TestStructCopy(t *testing.T) {
 		t.Fatalf("got %d, want 30", got)
 	}
 }
+
+func TestArrayOperations(t *testing.T) {
+	source, err := os.ReadFile("../homework6/examples/test_functions.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	states := Analyse(string(source), "testArrayOperations")
+
+	if len(states) != 1 || states[0].Status != StatusReturned {
+		t.Fatal("expected one returned state")
+	}
+
+	tc, err := collectTestCase(states[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n := tc.args[0].(*symbolic.IntConstant).SignedValue()
+	got := tc.result.(*symbolic.IntConstant).SignedValue()
+
+	want := 9*n + 6
+
+	if got != want {
+		t.Fatalf("n = %d, got %d, want %d", n, got, want)
+	}
+}
+
+func TestArrayBounds(t *testing.T) {
+	source := `
+    package main
+
+    func foo(i int) int {
+        arr := [3]int{10, 20, 30}
+        return arr[i]
+    }`
+
+	var returned, panics int
+
+	for _, state := range Analyse(source, "foo") {
+		tc, err := collectTestCase(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		i := tc.args[0].(*symbolic.IntConstant).SignedValue()
+
+		if tc.panics {
+			panics++
+
+			if i >= 0 && i < 3 {
+				t.Fatalf("unexpected panic for i = %d", i)
+			}
+
+			continue
+		}
+
+		returned++
+
+		if i < 0 || i >= 3 {
+			t.Fatalf("invalid index: %d", i)
+		}
+
+		got := tc.result.(*symbolic.IntConstant).SignedValue()
+		want := (i + 1) * 10
+
+		if got != want {
+			t.Fatalf("got %d, want %d", got, want)
+		}
+	}
+
+	if returned != 1 || panics != 1 {
+		t.Fatalf("returned = %d, panics = %d", returned, panics)
+	}
+}
