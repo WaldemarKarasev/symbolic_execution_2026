@@ -40,6 +40,24 @@ func (interpreter *Interpreter) interpretBinaryOperation(instr *ssa.BinOp) []Int
 		)
 	}
 
+	if left.Type() == symbolic.RefType &&
+		right.Type() == symbolic.RefType {
+
+		op, ok := resolveBinaryOperator(instr.Op)
+
+		if !ok || (op != symbolic.EQ && op != symbolic.NE) {
+			return interpreter.stop(
+				StatusUnsupported,
+				"unsupported pointer comparison",
+			)
+		}
+
+		return interpreter.complete(
+			instr,
+			symbolic.NewBinaryOperation(left, right, op),
+		)
+	}
+
 	if !left.Type().IsNumeric() ||
 		!right.Type().IsNumeric() {
 

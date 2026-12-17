@@ -39,6 +39,10 @@ func (interpreter *Interpreter) resolveExpression(
 
 func resolveConstant(value *ssa.Const) symbolic.SymbolicExpression {
 	if value.Value == nil {
+		if _, ok := value.Type().Underlying().(*types.Pointer); ok {
+			return symbolic.NewNullRef()
+		}
+
 		return nil
 	}
 

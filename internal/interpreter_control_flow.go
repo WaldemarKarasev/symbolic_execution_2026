@@ -18,6 +18,42 @@ func (interpreter *Interpreter) jump(block *ssa.BasicBlock) {
 	frame.pendingPhi = nil
 }
 
+func (interpreter *Interpreter) interpretCall(instr *ssa.Call) []Interpreter {
+	call := instr.Common()
+	fn := call.StaticCallee()
+
+	if fn == nil || len(fn.Blocks) == 0 {
+		return interpreter.stop(
+			StatusUnsupported,
+			"unsupported function call",
+		)
+	}
+
+	frame := CallStackFrame{
+		Function:    fn,
+		Block:       fn.Blocks[0],
+		LocalMemory: make(map[string]symbolic.SymbolicExpression),
+	}
+
+	for i, arg := range call.Args {
+		value := interpreter.resolveExpression(arg)
+
+		if value == nil {
+			return interpreter.stop(
+				StatusUnsupported,
+				"cannot resolve function argument",
+			)
+		}
+
+		frame.LocalMemory[parameterKey(i)] = value
+	}
+
+	interpreter.CallStack = append(interpreter.CallStack, frame)
+
+	return []Interpreter{*interpreter}
+}
+
+// return
 func (interpreter *Interpreter) interpretReturn(
 	instr *ssa.Return,
 ) []Interpreter {
@@ -45,7 +81,20 @@ func (interpreter *Interpreter) interpretReturn(
 		)
 	}
 
-	return interpreter.stop(StatusReturned, "")
+	if len(interpreter.CallStack) == 1 {
+		return interpreter.stop(StatusReturned, "")
+	}
+
+	interpreter.CallStack = interpreter.CallStack[:len(interpreter.CallStack)-1]
+
+	if frame.ReturnValue == nil {
+		interpreter.advance()
+		return []Interpreter{*interpreter}
+	}
+
+	call := interpreter.nextInstruction().(*ssa.Call)
+
+	return interpreter.complete(call, frame.ReturnValue)
 }
 
 // if interpretation

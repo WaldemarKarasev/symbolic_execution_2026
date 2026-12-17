@@ -74,6 +74,61 @@ func TestInterpretPrimitiveOperations(t *testing.T) {
 			}`,
 			want: "(((0 - arg0) + 5) > 10)",
 		},
+		{
+			name: "function call",
+			source: `
+			package main
+
+			func add(x, y int) int {
+				return x + y
+			}
+
+			func foo(x int) int {
+				return add(x, 5) * 2
+			}`,
+			want: "((arg0 + 5) * 2)",
+		},
+		{
+			name: "recursive call",
+			source: `
+			package main
+
+			func recursive(x, n int) int {
+				if n == 0 {
+					return x
+				}
+				return recursive(x + 1, n - 1)
+			}
+
+			func foo(x int) int {
+				return recursive(x, 2)
+			}`,
+			want: "((arg0 + 1) + 1)",
+		},
+		{
+			name: "mutual recursion",
+			source: `
+			package main
+
+			func first(x, n int) int {
+				if n == 0 {
+					return x
+				}
+				return second(x + 1, n - 1)
+			}
+
+			func second(x, n int) int {
+				if n == 0 {
+					return x
+				}
+				return first(x * 2, n - 1)
+			}
+
+			func foo(x int) int {
+				return first(x, 2)
+			}`,
+			want: "((arg0 + 1) * 2)",
+		},
 	}
 
 	for _, tc := range tests {

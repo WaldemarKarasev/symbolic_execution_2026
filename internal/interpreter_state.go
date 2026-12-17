@@ -2,6 +2,7 @@ package internal
 
 import (
 	"fmt"
+	"go/types"
 	"maps"
 	"slices"
 	"symbolic-execution-course/internal/memory"
@@ -54,6 +55,7 @@ func newInterpreter(
 		Analyser:      analyser,
 		PathCondition: symbolic.NewBoolConstant(true),
 		Status:        StatusActive,
+		Heap:          memory.NewSymbolicMemory(),
 
 		CallStack: []CallStackFrame{
 			{
@@ -78,19 +80,32 @@ func newInterpreter(
 
 	// initialize symbolic function parametesr
 	for i, param := range function.Params {
+		name := fmt.Sprintf("arg%d", i)
+
+		if _, ok := param.Type().Underlying().(*types.Pointer); ok {
+			frame.LocalMemory[parameterKey(i)] =
+				state.Heap.NewInputRef(name)
+
+			continue
+		}
+
 		exprType, ok := resolveType(param.Type())
 
 		if !ok || exprType == symbolic.StringType {
 			state.Status = StatusUnsupported
-			state.Reason = fmt.Sprintf("unsupported parameter type: %s", param.Type())
+			state.Reason = fmt.Sprintf(
+				"unsupported parameter type: %s",
+				param.Type(),
+			)
 
 			return state
 		}
 
-		frame.LocalMemory[parameterKey(i)] = symbolic.NewSymbolicVariable(fmt.Sprintf("arg%d", i), exprType)
-
+		frame.LocalMemory[parameterKey(i)] =
+			symbolic.NewSymbolicVariable(name, exprType)
 	}
 
+	state.addMemoryConstraints(0)
 	return state
 }
 
@@ -133,6 +148,7 @@ func (interpreter *Interpreter) fork() Interpreter {
 	result := *interpreter
 
 	result.CallStack = slices.Clone(interpreter.CallStack)
+	result.Heap = interpreter.Heap.Clone()
 
 	for i := range result.CallStack {
 		result.CallStack[i].LocalMemory = maps.Clone(interpreter.CallStack[i].LocalMemory)

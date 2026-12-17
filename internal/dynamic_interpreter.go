@@ -2,6 +2,7 @@ package internal
 
 import (
 	"fmt"
+	"go/token"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -15,6 +16,9 @@ func (interpreter *Interpreter) interpretDynamically(element ssa.Instruction) []
 		return interpreter.interpretBinaryOperation(instr)
 
 	case *ssa.UnOp:
+		if instr.Op == token.MUL {
+			return interpreter.interpretPointerAccess(instr, instr.X)
+		}
 		return interpreter.interpretUnaryOperation(instr)
 
 	case *ssa.If:
@@ -42,6 +46,15 @@ func (interpreter *Interpreter) interpretDynamically(element ssa.Instruction) []
 
 	case *ssa.Panic:
 		return interpreter.stop(StatusError, "explicit panic")
+
+	case *ssa.Call:
+		return interpreter.interpretCall(instr)
+
+	case *ssa.Alloc:
+		return interpreter.interpretAlloc(instr)
+
+	case *ssa.Store:
+		return interpreter.interpretPointerAccess(instr, instr.Addr)
 
 	default:
 		return interpreter.stop(

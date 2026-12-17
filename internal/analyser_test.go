@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"symbolic-execution-course/internal/memory"
 	"symbolic-execution-course/internal/symbolic"
 	"testing"
 	"time"
@@ -104,6 +105,7 @@ func TestAnalysisTimeout(t *testing.T) {
 		Analyser:      analyser,
 		Status:        StatusActive,
 		PathCondition: symbolic.NewBoolConstant(true),
+		Heap:          memory.NewSymbolicMemory(),
 	}
 
 	result, keep := state.forkWithCondition(
